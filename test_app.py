@@ -1,23 +1,28 @@
 import os
+import shutil
+import tempfile
 import unittest
 import json
+from datetime import datetime, timedelta, timezone
 from app import create_app
 import database as db
 import services.gemini_service as gemini
 
 class NutritionAgentTestCase(unittest.TestCase):
     def setUp(self):
-        # Override database to a separate test database
-        self.db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_nutrition_agent.db')
+        # Override database to an isolated temporary directory database
+        self.temp_dir = tempfile.mkdtemp()
+        self.db_path = os.path.join(self.temp_dir, 'test_nutrition_agent.db')
         from config import Config
+        self._orig_db = Config.DATABASE
         Config.DATABASE = self.db_path
-        
+
         # Re-initialize the test database schema
         db.init_db()
-        
+
         # Force mock mode for Gemini services during testing
         gemini.use_mock = True
-        
+
         self.app = create_app()
         self.client = self.app.test_client()
         self.app_context = self.app.app_context()
@@ -25,12 +30,9 @@ class NutritionAgentTestCase(unittest.TestCase):
 
     def tearDown(self):
         self.app_context.pop()
-        # Remove testing database
-        if os.path.exists(self.db_path):
-            try:
-                os.remove(self.db_path)
-            except OSError:
-                pass
+        from config import Config
+        Config.DATABASE = self._orig_db
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_empty_profiles_redirects(self):
         """Verify redirect to /profiles if no family profile exists."""
@@ -174,9 +176,10 @@ class NutritionAgentTestCase(unittest.TestCase):
 
         try:
             profile_id = db.create_profile('Paid User', 32, 'Male', 175, 70, 'Lightly Active', 'Non-Vegetarian', '')
-            
+
             # Activate subscription for the default owner
-            db.upsert_subscription('default_owner', stripe_customer_id='cus_paid_test', stripe_subscription_id='sub_paid_test', status='active')
+            future_end = (datetime.now(timezone.utc) + timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
+            db.upsert_subscription('default_owner', status='active', current_period_end=future_end)
 
             # Send multiple messages exceeding free limit
             for i in range(3):
@@ -189,130 +192,202 @@ class NutritionAgentTestCase(unittest.TestCase):
         finally:
             Config.FREE_DAILY_CHAT_LIMIT = original_limit
 
-    def test_webhook_signature_rejection(self):
-        """Verify invalid Stripe webhook signatures are rejected with HTTP 400."""
+    def test_upgrade_page_renders_qr_and_upi_details(self):
+        """Verify GET /upgrade renders price, QR code image, UPI ID, and UTR form."""
+        orig_upi = os.environ.get('UPI_ID')
+        orig_payee = os.environ.get('PAYEE_NAME')
+        os.environ['UPI_ID'] = 'arogya@okicici'
+        os.environ['PAYEE_NAME'] = 'Arogya AI'
+        try:
+            res = self.client.get('/upgrade')
+            self.assertEqual(res.status_code, 200)
+            self.assertIn(b'499', res.data)
+            self.assertIn(b'data:image/png;base64,', res.data)
+            self.assertIn(b'arogya@okicici', res.data)
+            self.assertIn(b'name="upi_txn_ref"', res.data)
+        finally:
+            if orig_upi is None:
+                os.environ.pop('UPI_ID', None)
+            else:
+                os.environ['UPI_ID'] = orig_upi
+            if orig_payee is None:
+                os.environ.pop('PAYEE_NAME', None)
+            else:
+                os.environ['PAYEE_NAME'] = orig_payee
+
+    def test_valid_12_digit_utr_accepted(self):
+        """Verify a valid 12-digit UTR is accepted and shows Pending verification."""
+        res = self.client.post('/upgrade/submit', data={'upi_txn_ref': '412345678901'})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn(b'Pending verification', res.data)
+
+        pending = db.list_pending_payments()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]['upi_txn_ref'], '412345678901')
+        self.assertEqual(pending[0]['amount_inr'], 499)
+        self.assertEqual(pending[0]['status'], 'pending')
+
+    def test_invalid_utr_rejected(self):
+        """Verify short, long, or non-numeric UTRs are rejected."""
+        invalid_utrs = ['', '12345', '1234567890123', '1234567890ab', 'abcdefghijkl']
+        for bad_utr in invalid_utrs:
+            res = self.client.post('/upgrade/submit', data={'upi_txn_ref': bad_utr})
+            self.assertEqual(res.status_code, 400, f"Expected 400 for UTR {bad_utr!r}")
+            self.assertIn(b'12-digit', res.data)
+
+        self.assertEqual(len(db.list_pending_payments()), 0)
+
+    def test_duplicate_utr_rejected(self):
+        """Verify submitting a duplicate UTR is rejected with a clear error."""
+        res1 = self.client.post('/upgrade/submit', data={'upi_txn_ref': '987654321012'})
+        self.assertEqual(res1.status_code, 200)
+
+        res2 = self.client.post('/upgrade/submit', data={'upi_txn_ref': '987654321012'})
+        self.assertEqual(res2.status_code, 400)
+        self.assertIn(b'already been submitted', res2.data)
+        self.assertEqual(len(db.list_pending_payments()), 1)
+
+    def test_pending_payment_does_not_unlock_unlimited_chat(self):
+        """Verify pending payment does not bypass the daily free chat limit."""
         from config import Config
-        original_secret = Config.STRIPE_WEBHOOK_SECRET
-        Config.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret_abc123'
+        original_limit = Config.FREE_DAILY_CHAT_LIMIT
+        Config.FREE_DAILY_CHAT_LIMIT = 1
+        try:
+            profile_id = db.create_profile('Pending User', 29, 'Female', 162, 56, 'Sedentary', 'Vegetarian', '')
+            res_utr = self.client.post('/upgrade/submit', data={'upi_txn_ref': '111222333444'})
+            self.assertEqual(res_utr.status_code, 200)
+            self.assertEqual(db.get_owner_subscription('default_owner')['status'], 'pending')
+
+            # 1st chat allowed
+            r1 = self.client.post('/api/chat', json={'profile_id': profile_id, 'message': 'Msg 1'})
+            self.assertEqual(r1.status_code, 200)
+            self.assertFalse(json.loads(r1.data)['is_paid'])
+
+            # 2nd chat blocked with 402
+            r2 = self.client.post('/api/chat', json={'profile_id': profile_id, 'message': 'Msg 2'})
+            self.assertEqual(r2.status_code, 402)
+            self.assertEqual(json.loads(r2.data)['error'], 'upgrade_required')
+        finally:
+            Config.FREE_DAILY_CHAT_LIMIT = original_limit
+
+    def test_approved_payment_unlocks_unlimited_chat(self):
+        """Verify approving a pending payment activates Pro for 30 days and unlocks unlimited chat."""
+        from config import Config
+        original_limit = Config.FREE_DAILY_CHAT_LIMIT
+        Config.FREE_DAILY_CHAT_LIMIT = 1
+        orig_token = os.environ.get('ADMIN_TOKEN')
+        os.environ['ADMIN_TOKEN'] = 'super-secret-admin-token'
 
         try:
-            payload = json.dumps({'id': 'evt_fake_123', 'type': 'checkout.session.completed'})
-            res = self.client.post(
-                '/webhooks/stripe',
-                data=payload,
-                headers={'Stripe-Signature': 't=123456,v1=invalid_signature_hash'}
+            profile_id = db.create_profile('Approved User', 34, 'Male', 176, 72, 'Moderately Active', 'Vegetarian', '')
+            self.client.post('/upgrade/submit', data={'upi_txn_ref': '555666777888'})
+            payment_id = db.list_pending_payments()[0]['id']
+
+            approve_res = self.client.post(
+                f'/admin/payments/{payment_id}/approve',
+                headers={'X-Admin-Token': 'super-secret-admin-token'},
+                follow_redirects=True
             )
-            self.assertEqual(res.status_code, 400)
-            data = json.loads(res.data)
-            self.assertIn('error', data)
-        finally:
-            Config.STRIPE_WEBHOOK_SECRET = original_secret
+            self.assertEqual(approve_res.status_code, 200)
+            self.assertEqual(len(db.list_pending_payments()), 0)
 
-    def test_webhook_subscription_lifecycle_and_idempotency(self):
-        """Verify subscription status updates from webhook events and event idempotency."""
-        from unittest.mock import patch
+            sub = db.get_owner_subscription('default_owner')
+            self.assertEqual(sub['status'], 'active')
+            self.assertIsNotNone(sub['current_period_end'])
+
+            for i in range(3):
+                chat_res = self.client.post('/api/chat', json={'profile_id': profile_id, 'message': f'Pro msg {i}'})
+                self.assertEqual(chat_res.status_code, 200)
+                data = json.loads(chat_res.data)
+                self.assertTrue(data['is_paid'])
+                self.assertEqual(data['remaining_messages'], -1)
+        finally:
+            Config.FREE_DAILY_CHAT_LIMIT = original_limit
+            if orig_token is None:
+                os.environ.pop('ADMIN_TOKEN', None)
+            else:
+                os.environ['ADMIN_TOKEN'] = orig_token
+
+    def test_expired_subscription_returns_to_free_limit(self):
+        """Verify an expired subscription enforces the free daily chat limit again."""
         from config import Config
-        original_secret = Config.STRIPE_WEBHOOK_SECRET
-        Config.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret_abc123'
+        original_limit = Config.FREE_DAILY_CHAT_LIMIT
+        Config.FREE_DAILY_CHAT_LIMIT = 1
 
         try:
-            # 1. checkout.session.completed -> activates subscription
-            checkout_evt = {
-                'id': 'evt_checkout_success_1',
-                'type': 'checkout.session.completed',
-                'data': {
-                    'object': {
-                        'id': 'cs_test_999',
-                        'customer': 'cus_sub_lifecycle',
-                        'subscription': 'sub_lifecycle_001',
-                        'client_reference_id': 'owner_lifecycle_test',
-                        'metadata': {'owner_id': 'owner_lifecycle_test'}
-                    }
-                }
-            }
+            profile_id = db.create_profile('Expired User', 30, 'Female', 165, 58, 'Sedentary', 'Vegan', '')
+            past_end = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+            db.upsert_subscription('default_owner', status='active', current_period_end=past_end)
 
-            with patch('stripe.Webhook.construct_event', return_value=checkout_evt):
-                res1 = self.client.post('/webhooks/stripe', data='raw_payload', headers={'Stripe-Signature': 'mock_sig'})
-                self.assertEqual(res1.status_code, 200)
-                data1 = json.loads(res1.data)
-                self.assertEqual(data1['status'], 'success')
+            # First message allowed (free limit = 1), subscription transitions to expired
+            r1 = self.client.post('/api/chat', json={'profile_id': profile_id, 'message': 'Msg 1'})
+            self.assertEqual(r1.status_code, 200)
+            self.assertFalse(json.loads(r1.data)['is_paid'])
+            self.assertEqual(db.get_owner_subscription('default_owner')['status'], 'expired')
 
-            # Verify subscription created in DB
-            sub = db.get_owner_subscription('owner_lifecycle_test')
-            self.assertEqual(sub['status'], 'active')
-            self.assertEqual(sub['stripe_customer_id'], 'cus_sub_lifecycle')
-            self.assertEqual(sub['stripe_subscription_id'], 'sub_lifecycle_001')
-
-            # 2. Duplicate event -> idempotent, status already_processed
-            with patch('stripe.Webhook.construct_event', return_value=checkout_evt):
-                res_dup = self.client.post('/webhooks/stripe', data='raw_payload', headers={'Stripe-Signature': 'mock_sig'})
-                self.assertEqual(res_dup.status_code, 200)
-                data_dup = json.loads(res_dup.data)
-                self.assertEqual(data_dup['status'], 'already_processed')
-
-            # 3. customer.subscription.updated -> status change or period renewal
-            sub_updated_evt = {
-                'id': 'evt_sub_updated_2',
-                'type': 'customer.subscription.updated',
-                'data': {
-                    'object': {
-                        'id': 'sub_lifecycle_001',
-                        'customer': 'cus_sub_lifecycle',
-                        'status': 'active',
-                        'current_period_end': 1999999999
-                    }
-                }
-            }
-            with patch('stripe.Webhook.construct_event', return_value=sub_updated_evt):
-                res2 = self.client.post('/webhooks/stripe', data='raw_payload', headers={'Stripe-Signature': 'mock_sig'})
-                self.assertEqual(res2.status_code, 200)
-
-            # 4. invoice.payment_failed -> past_due
-            invoice_failed_evt = {
-                'id': 'evt_inv_failed_3',
-                'type': 'invoice.payment_failed',
-                'data': {
-                    'object': {
-                        'id': 'in_failed_001',
-                        'customer': 'cus_sub_lifecycle',
-                        'subscription': 'sub_lifecycle_001'
-                    }
-                }
-            }
-            with patch('stripe.Webhook.construct_event', return_value=invoice_failed_evt):
-                res3 = self.client.post('/webhooks/stripe', data='raw_payload', headers={'Stripe-Signature': 'mock_sig'})
-                self.assertEqual(res3.status_code, 200)
-
-            sub_after_fail = db.get_owner_subscription('owner_lifecycle_test')
-            self.assertEqual(sub_after_fail['status'], 'past_due')
-
-            # 5. customer.subscription.deleted -> canceled
-            sub_deleted_evt = {
-                'id': 'evt_sub_deleted_4',
-                'type': 'customer.subscription.deleted',
-                'data': {
-                    'object': {
-                        'id': 'sub_lifecycle_001',
-                        'customer': 'cus_sub_lifecycle',
-                        'status': 'canceled'
-                    }
-                }
-            }
-            with patch('stripe.Webhook.construct_event', return_value=sub_deleted_evt):
-                res4 = self.client.post('/webhooks/stripe', data='raw_payload', headers={'Stripe-Signature': 'mock_sig'})
-                self.assertEqual(res4.status_code, 200)
-
-            sub_after_del = db.get_owner_subscription('owner_lifecycle_test')
-            self.assertEqual(sub_after_del['status'], 'canceled')
-
+            # Second message blocked with 402
+            r2 = self.client.post('/api/chat', json={'profile_id': profile_id, 'message': 'Msg 2'})
+            self.assertEqual(r2.status_code, 402)
+            self.assertEqual(json.loads(r2.data)['error'], 'upgrade_required')
         finally:
-            Config.STRIPE_WEBHOOK_SECRET = original_secret
+            Config.FREE_DAILY_CHAT_LIMIT = original_limit
+
+    def test_admin_payments_requires_valid_token(self):
+        """Verify /admin/payments and actions return 403 when ADMIN_TOKEN is missing or wrong."""
+        orig_token = os.environ.get('ADMIN_TOKEN')
+        os.environ['ADMIN_TOKEN'] = 'correct-admin-secret'
+
+        try:
+            self.client.post('/upgrade/submit', data={'upi_txn_ref': '222333444555'})
+            payment_id = db.list_pending_payments()[0]['id']
+
+            # Missing token -> 403
+            res_missing = self.client.get('/admin/payments')
+            self.assertEqual(res_missing.status_code, 403)
+
+            # Wrong token -> 403
+            res_wrong = self.client.get('/admin/payments?token=wrong-token')
+            self.assertEqual(res_wrong.status_code, 403)
+
+            # Approve/Reject without token -> 403
+            self.assertEqual(self.client.post(f'/admin/payments/{payment_id}/approve').status_code, 403)
+            self.assertEqual(self.client.post(f'/admin/payments/{payment_id}/reject', headers={'X-Admin-Token': 'bad'}).status_code, 403)
+
+            # Correct token -> 200 with pending payment and reminder note
+            res_ok = self.client.get('/admin/payments?token=correct-admin-secret')
+            self.assertEqual(res_ok.status_code, 200)
+            self.assertIn(b'222333444555', res_ok.data)
+            self.assertIn(b'UPI app', res_ok.data)
+
+            # Reject works with valid token
+            res_reject = self.client.post('/admin/payments/{}/reject'.format(payment_id), data={'token': 'correct-admin-secret'}, follow_redirects=True)
+            self.assertEqual(res_reject.status_code, 200)
+            self.assertEqual(len(db.list_pending_payments()), 0)
+            self.assertEqual(db.get_owner_subscription('default_owner')['status'], 'free')
+        finally:
+            if orig_token is None:
+                os.environ.pop('ADMIN_TOKEN', None)
+            else:
+                os.environ['ADMIN_TOKEN'] = orig_token
+
+    def test_demo_mode_disabled_by_default(self):
+        """Verify Demo Pro endpoints are blocked unless DEMO_MODE=1."""
+        orig_demo = os.environ.get('DEMO_MODE')
+        os.environ.pop('DEMO_MODE', None)
+        try:
+            res = self.client.post('/upgrade/demo')
+            self.assertEqual(res.status_code, 403)
+        finally:
+            if orig_demo is not None:
+                os.environ['DEMO_MODE'] = orig_demo
 
     def test_pricing_page_and_medical_disclaimer(self):
-        """Verify pricing page loads and displays educational disclaimer instead of medical advice."""
+        """Verify pricing page loads, links to /upgrade, and displays educational disclaimer."""
         res = self.client.get('/pricing')
         self.assertEqual(res.status_code, 200)
         self.assertIn(b'Simple, Honest Pricing', res.data)
+        self.assertIn(b'href="/upgrade"', res.data)
+        self.assertNotIn(b'Customer Portal', res.data)
         self.assertIn(b'not a medical service', res.data)
         self.assertIn(b'not provide medical diagnoses', res.data)
 

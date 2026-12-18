@@ -116,48 +116,57 @@
                         <i class="fa-solid fa-check text-success me-2"></i>
                         <span>Unlimited custom meal plans & food logging</span>
                     </li>
-                    <li class="mb-2 d-flex align-items-center">
-                        <i class="fa-solid fa-check text-success me-2"></i>
-                        <span>Customer Portal for 1-click cancel or card update</span>
-                    </li>
                 </ul>
 
                 <div>
                     {% if is_paid %}
                     <div class="d-grid gap-2">
-                        <form action="{{ url_for('billing.create_customer_portal') }}" method="POST">
-                            <button type="submit" class="btn btn-warning w-100 py-2 fw-bold text-dark">
-                                <i class="fa-solid fa-gear me-1"></i> Manage Subscription & Portal
-                            </button>
-                        </form>
-                        <form action="{{ url_for('billing.reset_demo_subscription') }}" method="POST">
+                        <button class="btn btn-success w-100 py-2 fw-bold disabled" disabled>
+                            <i class="fa-solid fa-circle-check me-1"></i> Pro Plan Active
+                            {% if subscription.current_period_end %}
+                            <small class="fw-normal">(until {{ subscription.current_period_end[:10] }})</small>
+                            {% endif %}
+                        </button>
+                        {% if demo_mode %}
+                        <form action="{{ url_for('main.reset_demo_subscription') }}" method="POST">
                             <button type="submit" class="btn btn-outline-secondary btn-sm w-100 py-1">
-                                <i class="fa-solid fa-rotate-left me-1"></i> Reset to Free Plan (Testing)
+                                <i class="fa-solid fa-rotate-left me-1"></i> Reset to Free Plan (Demo Mode)
                             </button>
                         </form>
+                        {% endif %}
                     </div>
                     {% else %}
-                    <form action="{{ url_for('billing.create_checkout_session') }}" method="POST">
-                        <button type="submit" class="btn btn-warning w-100 py-2 fw-bold text-dark shadow-sm">
+                    <div class="d-grid gap-2">
+                        {% if subscription.status == 'pending' %}
+                        <div class="alert alert-warning py-2 px-3 small text-center mb-1">
+                            <i class="fa-solid fa-clock me-1"></i> Pending verification — your UTR is under review.
+                        </div>
+                        {% endif %}
+                        <a href="{{ url_for('main.upgrade_page') }}" class="btn btn-warning w-100 py-2 fw-bold text-dark shadow-sm">
                             <i class="fa-solid fa-crown me-1"></i> Upgrade to Pro
-                        </button>
-                    </form>
+                        </a>
+                        {% if demo_mode %}
+                        <form action="{{ url_for('main.upgrade_demo') }}" method="POST">
+                            <button type="submit" class="btn btn-outline-secondary btn-sm w-100 py-1">
+                                <i class="fa-solid fa-flask me-1"></i> Activate Demo Pro (DEMO_MODE=1)
+                            </button>
+                        </form>
+                        {% endif %}
+                    </div>
                     {% endif %}
                 </div>
             </div>
         </div>
     </div>
 
-    {% if not stripe_configured %}
     <div class="row justify-content-center mb-4">
         <div class="col-lg-9">
             <div class="alert alert-info py-2 px-3 small text-center shadow-xs border-0">
-                <i class="fa-solid fa-circle-info me-1"></i>
-                <strong>Stripe Setup Note:</strong> Real credit card checkouts activate once you add <code>STRIPE_SECRET_KEY</code> and <code>STRIPE_PRICE_ID</code> in Render settings. Clicking <strong>Upgrade to Pro</strong> now instantly activates <strong>Demo Pro Mode</strong> so you can test unlimited AI consultations right away!
+                <i class="fa-solid fa-qrcode me-1"></i>
+                Pay ₹499 using any UPI app by scanning the QR code, then enter your transaction reference.
             </div>
         </div>
     </div>
-    {% endif %}
 
     <!-- Medical & Educational Disclaimer Card -->
     <div class="row justify-content-center">

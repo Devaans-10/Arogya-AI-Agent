@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4 animate-slide-up">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+            <h2 class="fw-bold mb-0"><i class="fa-solid fa-shield-halved text-success me-2"></i>Pending UPI Payments</h2>
+            <p class="text-muted small mb-0">Admin verification queue for Arogya AI Pro subscriptions</p>
+        </div>
+        <span class="badge bg-warning text-dark px-3 py-2">{{ payments|length }} Pending</span>
+    </div>
+
+    <div class="alert alert-warning border-warning d-flex align-items-center gap-2 mb-4" role="alert">
+        <i class="fa-solid fa-triangle-exclamation fs-5"></i>
+        <div>
+            <strong>Verification Reminder:</strong> Please check the payment and 12-digit UTR in your UPI app or bank statement before approving.
+        </div>
+    </div>
+
+    <div class="card shadow-sm border-0">
+        <div class="card-body p-0">
+            {% if payments %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>ID</th>
+                            <th>Owner</th>
+                            <th>UTR Reference</th>
+                            <th>Amount</th>
+                            <th>Date</th>
+                            <th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for payment in payments %}
+                        <tr>
+                            <td>#{{ payment.id }}</td>
+                            <td class="fw-semibold">{{ payment.owner_id }}</td>
+                            <td><code>{{ payment.upi_txn_ref }}</code></td>
+                            <td>₹{{ payment.amount_inr }}</td>
+                            <td class="small text-muted">{{ payment.created_at }}</td>
+                            <td class="text-end">
+                                <div class="d-inline-flex gap-2">
+                                    <form action="{{ url_for('main.admin_approve_payment', payment_id=payment.id) }}" method="POST" class="d-inline">
+                                        {% if admin_token %}
+                                        <input type="hidden" name="token" value="{{ admin_token }}">
+                                        {% endif %}
+                                        <button type="submit" class="btn btn-success btn-sm">
+                                            <i class="fa-solid fa-check me-1"></i> Approve
+                                        </button>
+                                    </form>
+                                    <form action="{{ url_for('main.admin_reject_payment', payment_id=payment.id) }}" method="POST" class="d-inline">
+                                        {% if admin_token %}
+                                        <input type="hidden" name="token" value="{{ admin_token }}">
+                                        {% endif %}
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">
+                                            <i class="fa-solid fa-xmark me-1"></i> Reject
+                                        </button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="text-center py-5 text-muted">
+                <i class="fa-solid fa-circle-check text-success fs-2 mb-2 d-block"></i>
+                <p class="mb-0">No pending UPI payments to review.</p>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}

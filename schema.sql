@@ -52,12 +52,20 @@ CREATE TABLE IF NOT EXISTS nutrition_logs (
 CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id TEXT NOT NULL UNIQUE,
-    stripe_customer_id TEXT,
-    stripe_subscription_id TEXT,
-    status TEXT NOT NULL DEFAULT 'free', -- 'free', 'active', 'trialing', 'past_due', 'canceled', etc.
+    status TEXT NOT NULL DEFAULT 'free', -- 'free', 'pending', 'active', 'expired'
     current_period_end TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL,
+    amount_inr INTEGER NOT NULL,
+    upi_txn_ref TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending', -- 'pending', 'verified', or 'rejected'
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    verified_at TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS chat_usage (
@@ -67,12 +75,5 @@ CREATE TABLE IF NOT EXISTS chat_usage (
     count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(owner_id, date)
-);
-
-CREATE TABLE IF NOT EXISTS webhook_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT NOT NULL UNIQUE,
-    event_type TEXT NOT NULL,
-    processed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

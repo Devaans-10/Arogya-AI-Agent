@@ -171,7 +171,7 @@ def chat():
         history = db.get_chat_history(profile_id)
         
         # Enforce server-side quota and subscription checks
-        from routes.billing import get_current_owner_id
+        from routes.main import get_current_owner_id
         owner_id = get_current_owner_id()
         allowed, remaining, is_paid, limit = db.check_chat_quota(owner_id)
         if not allowed:

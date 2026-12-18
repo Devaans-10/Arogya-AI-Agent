@@ -1,5 +1,7 @@
 import sqlite3
 import json
+import re
+from datetime import datetime, timedelta, timezone
 from config import Config
 
 def get_db_connection():
@@ -153,7 +155,20 @@ def add_nutrition_log(profile_id, calories, protein, carbs, fat, date):
         conn.close()
     return success
 
-# --- SUBSCRIPTION & BILLING OPERATIONS ---
+# --- SUBSCRIPTION & UPI PAYMENT OPERATIONS ---
+
+def _parse_utc_timestamp(value):
+    if value is None or value == '':
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    text = str(value).strip()
+    if text.isdigit():
+        return datetime.fromtimestamp(float(text), tz=timezone.utc)
+    dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 def get_owner_subscription(owner_id):
     conn = get_db_connection()
@@ -163,88 +178,199 @@ def get_owner_subscription(owner_id):
         return dict(row)
     return {
         'owner_id': owner_id,
-        'stripe_customer_id': None,
-        'stripe_subscription_id': None,
         'status': 'free',
         'current_period_end': None
     }
 
-def upsert_subscription(owner_id, stripe_customer_id=None, stripe_subscription_id=None, status='active', current_period_end=None):
+def upsert_subscription(owner_id, status='free', current_period_end=None):
     conn = get_db_connection()
-    existing = conn.execute("SELECT id, stripe_customer_id, stripe_subscription_id FROM subscriptions WHERE owner_id = ?", (owner_id,)).fetchone()
+    existing = conn.execute("SELECT id FROM subscriptions WHERE owner_id = ?", (owner_id,)).fetchone()
     if existing:
-        cust_id = stripe_customer_id if stripe_customer_id else existing['stripe_customer_id']
-        sub_id = stripe_subscription_id if stripe_subscription_id else existing['stripe_subscription_id']
         conn.execute("""
             UPDATE subscriptions
-            SET stripe_customer_id = ?, stripe_subscription_id = ?, status = ?, current_period_end = ?, updated_at = CURRENT_TIMESTAMP
+            SET status = ?, current_period_end = ?, updated_at = CURRENT_TIMESTAMP
             WHERE owner_id = ?
-        """, (cust_id, sub_id, status, current_period_end, owner_id))
+        """, (status, current_period_end, owner_id))
     else:
         conn.execute("""
-            INSERT INTO subscriptions (owner_id, stripe_customer_id, stripe_subscription_id, status, current_period_end)
-            VALUES (?, ?, ?, ?, ?)
-        """, (owner_id, stripe_customer_id, stripe_subscription_id, status, current_period_end))
-    conn.commit()
-    conn.close()
-    return True
-
-def get_subscription_by_customer(stripe_customer_id):
-    if not stripe_customer_id:
-        return None
-    conn = get_db_connection()
-    row = conn.execute("SELECT * FROM subscriptions WHERE stripe_customer_id = ?", (stripe_customer_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-def get_subscription_by_sub_id(stripe_subscription_id):
-    if not stripe_subscription_id:
-        return None
-    conn = get_db_connection()
-    row = conn.execute("SELECT * FROM subscriptions WHERE stripe_subscription_id = ?", (stripe_subscription_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-def update_subscription_status(status, stripe_customer_id=None, stripe_subscription_id=None, current_period_end=None):
-    conn = get_db_connection()
-    if stripe_subscription_id:
-        if current_period_end:
-            conn.execute("""
-                UPDATE subscriptions
-                SET status = ?, current_period_end = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE stripe_subscription_id = ?
-            """, (status, current_period_end, stripe_subscription_id))
-        else:
-            conn.execute("""
-                UPDATE subscriptions
-                SET status = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE stripe_subscription_id = ?
-            """, (status, stripe_subscription_id))
-    elif stripe_customer_id:
-        if current_period_end:
-            conn.execute("""
-                UPDATE subscriptions
-                SET status = ?, current_period_end = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE stripe_customer_id = ?
-            """, (status, current_period_end, stripe_customer_id))
-        else:
-            conn.execute("""
-                UPDATE subscriptions
-                SET status = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE stripe_customer_id = ?
-            """, (status, stripe_customer_id))
+            INSERT INTO subscriptions (owner_id, status, current_period_end)
+            VALUES (?, ?, ?)
+        """, (owner_id, status, current_period_end))
     conn.commit()
     conn.close()
     return True
 
 def is_subscription_active(owner_id):
     sub = get_owner_subscription(owner_id)
-    return sub.get('status') in ('active', 'trialing')
+    if sub.get('status') != 'active':
+        return False
+    period_end = _parse_utc_timestamp(sub.get('current_period_end'))
+    if period_end is not None and period_end <= datetime.now(timezone.utc):
+        conn = get_db_connection()
+        conn.execute("""
+            UPDATE subscriptions
+            SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+            WHERE owner_id = ?
+        """, (owner_id,))
+        conn.commit()
+        conn.close()
+        return False
+    return True
+
+def create_payment_request(owner_id, amount_inr=499, upi_txn_ref=None):
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO payments (owner_id, amount_inr, upi_txn_ref, status)
+            VALUES (?, ?, ?, 'pending')
+        """, (owner_id, amount_inr, upi_txn_ref))
+        payment_id = cursor.lastrowid
+        conn.commit()
+        return payment_id
+    finally:
+        conn.close()
+
+def submit_utr(owner_id, upi_txn_ref, amount_inr=499):
+    utr = (upi_txn_ref or '').strip()
+    if not re.fullmatch(r'\d{12}', utr):
+        raise ValueError("Please enter a valid 12-digit UPI transaction reference (UTR).")
+
+    active = is_subscription_active(owner_id)
+    conn = get_db_connection()
+    try:
+        existing = conn.execute(
+            "SELECT id FROM payments WHERE upi_txn_ref = ?",
+            (utr,)
+        ).fetchone()
+        if existing:
+            raise ValueError("This UPI transaction reference (UTR) has already been submitted.")
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO payments (owner_id, amount_inr, upi_txn_ref, status)
+            VALUES (?, ?, ?, 'pending')
+        """, (owner_id, amount_inr, utr))
+        payment_id = cursor.lastrowid
+
+        if not active:
+            sub = conn.execute(
+                "SELECT id FROM subscriptions WHERE owner_id = ?",
+                (owner_id,)
+            ).fetchone()
+            if sub:
+                conn.execute("""
+                    UPDATE subscriptions
+                    SET status = 'pending', updated_at = CURRENT_TIMESTAMP
+                    WHERE owner_id = ?
+                """, (owner_id,))
+            else:
+                conn.execute("""
+                    INSERT INTO subscriptions (owner_id, status)
+                    VALUES (?, 'pending')
+                """, (owner_id,))
+
+        conn.commit()
+        return payment_id
+    except sqlite3.IntegrityError:
+        raise ValueError("This UPI transaction reference (UTR) has already been submitted.")
+    finally:
+        conn.close()
+
+def list_pending_payments():
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT id, owner_id, amount_inr, upi_txn_ref, status, created_at, verified_at
+        FROM payments
+        WHERE status = 'pending'
+        ORDER BY created_at DESC, id DESC
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+def approve_payment(payment_id):
+    conn = get_db_connection()
+    try:
+        payment = conn.execute(
+            "SELECT * FROM payments WHERE id = ?",
+            (payment_id,)
+        ).fetchone()
+        if not payment or payment['status'] != 'pending':
+            return False
+
+        now_utc = datetime.now(timezone.utc)
+        verified_at_str = now_utc.strftime('%Y-%m-%d %H:%M:%S')
+        period_end_str = (now_utc + timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
+
+        conn.execute("""
+            UPDATE payments
+            SET status = 'verified', verified_at = ?
+            WHERE id = ?
+        """, (verified_at_str, payment_id))
+
+        owner_id = payment['owner_id']
+        existing_sub = conn.execute(
+            "SELECT id FROM subscriptions WHERE owner_id = ?",
+            (owner_id,)
+        ).fetchone()
+        if existing_sub:
+            conn.execute("""
+                UPDATE subscriptions
+                SET status = 'active', current_period_end = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE owner_id = ?
+            """, (period_end_str, owner_id))
+        else:
+            conn.execute("""
+                INSERT INTO subscriptions (owner_id, status, current_period_end)
+                VALUES (?, 'active', ?)
+            """, (owner_id, period_end_str))
+
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+def reject_payment(payment_id):
+    conn = get_db_connection()
+    try:
+        payment = conn.execute(
+            "SELECT * FROM payments WHERE id = ?",
+            (payment_id,)
+        ).fetchone()
+        if not payment or payment['status'] != 'pending':
+            return False
+
+        verified_at_str = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        conn.execute("""
+            UPDATE payments
+            SET status = 'rejected', verified_at = ?
+            WHERE id = ?
+        """, (verified_at_str, payment_id))
+
+        owner_id = payment['owner_id']
+        other_pending = conn.execute(
+            "SELECT id FROM payments WHERE owner_id = ? AND status = 'pending' AND id != ?",
+            (owner_id, payment_id)
+        ).fetchone()
+        sub = conn.execute(
+            "SELECT status FROM subscriptions WHERE owner_id = ?",
+            (owner_id,)
+        ).fetchone()
+        if sub and sub['status'] == 'pending' and not other_pending:
+            conn.execute("""
+                UPDATE subscriptions
+                SET status = 'free', updated_at = CURRENT_TIMESTAMP
+                WHERE owner_id = ?
+            """, (owner_id,))
+
+        conn.commit()
+        return True
+    finally:
+        conn.close()
 
 # --- CHAT USAGE & QUOTA OPERATIONS ---
 
 def get_daily_chat_usage(owner_id, date_str=None):
-    from datetime import datetime
     if not date_str:
         date_str = datetime.today().strftime('%Y-%m-%d')
     conn = get_db_connection()
@@ -253,7 +379,6 @@ def get_daily_chat_usage(owner_id, date_str=None):
     return row['count'] if row else 0
 
 def increment_daily_chat_usage(owner_id, date_str=None):
-    from datetime import datetime
     if not date_str:
         date_str = datetime.today().strftime('%Y-%m-%d')
     conn = get_db_connection()
@@ -278,23 +403,4 @@ def check_chat_quota(owner_id, free_limit=None):
     remaining = max(0, limit - usage)
     allowed = usage < limit
     return allowed, remaining, False, limit
-
-# --- WEBHOOK IDEMPOTENCY OPERATIONS ---
-
-def is_event_processed(event_id):
-    conn = get_db_connection()
-    row = conn.execute("SELECT id FROM webhook_events WHERE event_id = ?", (event_id,)).fetchone()
-    conn.close()
-    return row is not None
-
-def record_processed_event(event_id, event_type):
-    conn = get_db_connection()
-    try:
-        conn.execute("INSERT INTO webhook_events (event_id, event_type) VALUES (?, ?)", (event_id, event_type))
-        conn.commit()
-    except sqlite3.IntegrityError:
-        pass
-    finally:
-        conn.close()
-    return True
 

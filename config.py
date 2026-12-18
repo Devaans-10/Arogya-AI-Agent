@@ -29,12 +29,12 @@ class Config:
     # Chat Quota Configuration
     FREE_DAILY_CHAT_LIMIT = int(os.environ.get('FREE_DAILY_CHAT_LIMIT', 5))
 
-    # Stripe Billing Configuration
-    STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
-    STRIPE_PUBLISHABLE_KEY = os.environ.get('STRIPE_PUBLISHABLE_KEY', '')
-    STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
-    STRIPE_PRICE_ID = os.environ.get('STRIPE_PRICE_ID', '')
-    APP_BASE_URL = os.environ.get('APP_BASE_URL', 'http://127.0.0.1:5000')
+    # Manual UPI Payment & Admin Configuration
+    UPI_ID = os.environ.get('UPI_ID', '')
+    PAYEE_NAME = os.environ.get('PAYEE_NAME', 'Arogya AI')
+    ADMIN_TOKEN = os.environ.get('ADMIN_TOKEN', '')
+    DEMO_MODE = os.environ.get('DEMO_MODE', '0') == '1'
+    PRO_PRICE_INR = 499
 
     # system prompt for the Gemini model
     AGENT_INSTRUCTIONS = """

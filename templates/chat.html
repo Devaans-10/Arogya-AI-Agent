@@ -38,13 +38,13 @@
                 </div>
                 {% if is_paid %}
                 <p class="small text-muted mb-2">Unlimited AI Nutritionist messages across all profiles.</p>
-                <a href="{{ url_for('billing.pricing_page') }}" class="btn btn-outline-warning btn-sm text-dark">
-                    <i class="fa-solid fa-gear me-1"></i> Billing & Portal
+                <a href="{{ url_for('main.pricing_page') }}" class="btn btn-outline-warning btn-sm text-dark">
+                    <i class="fa-solid fa-gear me-1"></i> Manage Plan
                 </a>
                 {% else %}
                 <p class="small text-muted mb-2">Daily limit: <strong>{{ free_daily_limit }} messages/day</strong>.<br>
                 Remaining today: <strong id="sidebarRemainingCount">{{ remaining_messages }}</strong></p>
-                <a href="{{ url_for('billing.pricing_page') }}" class="btn btn-warning btn-sm fw-semibold text-dark">
+                <a href="{{ url_for('main.pricing_page') }}" class="btn btn-warning btn-sm fw-semibold text-dark">
                     <i class="fa-solid fa-crown me-1"></i> Upgrade to Pro
                 </a>
                 {% endif %}
@@ -93,7 +93,7 @@
                             <i class="fa-solid fa-comments text-success me-1"></i>
                             <span id="remainingQuotaCount">{{ remaining_messages }}</span>/{{ free_daily_limit }} free today
                         </span>
-                        <a href="{{ url_for('billing.pricing_page') }}" class="btn btn-sm btn-outline-warning text-dark py-0 px-2 fw-semibold" style="font-size: 0.75rem;">
+                        <a href="{{ url_for('main.pricing_page') }}" class="btn btn-sm btn-outline-warning text-dark py-0 px-2 fw-semibold" style="font-size: 0.75rem;">
                             <i class="fa-solid fa-crown text-warning me-1"></i>Upgrade
                         </a>
                         {% endif %}
@@ -146,7 +146,7 @@
                                     <small class="text-muted">You've reached your {{ free_daily_limit }} free messages today. Upgrade to Pro for unlimited chat.</small>
                                 </div>
                             </div>
-                            <a href="{{ url_for('billing.pricing_page') }}" class="btn btn-warning fw-bold text-dark px-3">
+                            <a href="{{ url_for('main.pricing_page') }}" class="btn btn-warning fw-bold text-dark px-3">
                                 <i class="fa-solid fa-crown me-1"></i> Upgrade to Pro
                             </a>
                         </div>

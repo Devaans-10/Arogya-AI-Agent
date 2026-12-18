@@ -37,7 +37,10 @@ Nutrition AI AGENT/
 │   ├── chat.html         # Conversation view with quick prompts
 │   ├── meal_planner.html # Plan generator & calendar grid
 │   ├── bmi.html          # Interactive BMI calculator
-│   └── profiles.html     # Add/Edit family profiles
+│   ├── profiles.html     # Add/Edit family profiles
+│   ├── pricing.html      # Free vs Pro comparison page
+│   ├── upgrade.html      # UPI QR payment & UTR submission
+│   └── admin_payments.html # Admin payment approval queue
 └── static/
     ├── css/
     │   └── style.css     # Dark mode, glassmorphism layouts, animations
@@ -121,11 +124,11 @@ You can modify this system prompt to:
 
 ---
 
-## 💳 Subscriptions & Gating System
+## 💳 UPI Payments & Pro Subscriptions
 
-The application includes a Stripe-powered subscription tier that gates the **AI Nutritionist Chat**:
+The application uses **manual UPI payments** (₹499/month) to unlock **Arogya AI Pro**:
 - **Free Users**: Get `5` free AI chat messages per day (`FREE_DAILY_CHAT_LIMIT`). Dashboard, Food Logger, BMI Calculator, Meal Planner, and Profiles remain 100% free with no limits.
-- **Pro Subscribers**: Get unlimited AI Nutritionist chat for the whole household account. Includes a Stripe Customer Portal to cancel or update payment methods anytime.
+- **Pro Subscribers**: Get unlimited AI Nutritionist chat for 30 days across the whole household account.
 - **Server-Side Enforcement**: Quota and subscription checks are strictly verified on the server. When the quota is exceeded, `/api/chat` returns HTTP `402` with `{"error": "upgrade_required"}` and the UI dynamically displays an upgrade prompt.
 
 ### 1. Environment Variables
@@ -135,59 +138,22 @@ Add these to your `.env` file (see `.env.example`):
 # Daily free chat quota (default 5)
 FREE_DAILY_CHAT_LIMIT=5
 
-# Stripe API Keys (from https://dashboard.stripe.com/apikeys)
-STRIPE_SECRET_KEY=sk_test_...
-STRIPE_PUBLISHABLE_KEY=pk_test_...
+# UPI payment details shown on /upgrade
+UPI_ID=yourname@upi
+PAYEE_NAME=Arogya AI
 
-# Webhook signing secret (from Stripe CLI or Stripe Dashboard)
-STRIPE_WEBHOOK_SECRET=whsec_...
+# Secret token required to access /admin/payments
+ADMIN_TOKEN=change_this_to_a_strong_secret_token
 
-# Recurring Subscription Price ID (from Stripe Products)
-STRIPE_PRICE_ID=price_...
-
-# Base URL for redirects (http://127.0.0.1:5000 locally or your Render domain in production)
-APP_BASE_URL=http://127.0.0.1:5000
+# Set to 1 only if you want to allow instant Demo Pro activation for local testing
+DEMO_MODE=0
 ```
 
-### 2. Testing Stripe Webhooks Locally
+### 2. Manual Payment & Verification Workflow
 
-1. Install the [Stripe CLI](https://stripe.com/docs/stripe-cli).
-2. Authenticate:
-   ```bash
-   stripe login
-   ```
-3. Start forwarding webhook events to your local Flask app:
-   ```bash
-   stripe listen --forward-to localhost:5000/webhooks/stripe
-   ```
-4. Copy the webhook signing secret printed by the CLI (`whsec_...`) into your `.env` as `STRIPE_WEBHOOK_SECRET`.
-5. Trigger test events:
-   ```bash
-   stripe trigger checkout.session.completed
-   stripe trigger customer.subscription.deleted
-   stripe trigger invoice.payment_failed
-   ```
-
-### 3. Render Production Configuration
-
-When deploying on [Render](https://dashboard.render.com):
-1. In your Web Service settings, navigate to the **Environment** tab.
-2. Add the following environment variables:
-   - `FREE_DAILY_CHAT_LIMIT`: `5`
-   - `STRIPE_SECRET_KEY`: `sk_live_...` (or `sk_test_...`)
-   - `STRIPE_PUBLISHABLE_KEY`: `pk_live_...` (or `pk_test_...`)
-   - `STRIPE_PRICE_ID`: `price_...`
-   - `APP_BASE_URL`: `https://arogya-ai-agent.onrender.com`
-   - `STRIPE_WEBHOOK_SECRET`: Webhook signing secret created from the Render endpoint below.
-3. In your **Stripe Dashboard** -> **Developers** -> **Webhooks**:
-   - Add endpoint URL: `https://arogya-ai-agent.onrender.com/webhooks/stripe`
-   - Select events:
-     - `checkout.session.completed`
-     - `customer.subscription.created`
-     - `customer.subscription.updated`
-     - `customer.subscription.deleted`
-     - `invoice.payment_failed`
-   - Copy the signing secret (`whsec_...`) into Render's `STRIPE_WEBHOOK_SECRET`.
+1. **User Pays via UPI**: The user visits `/pricing` -> **Upgrade to Pro** (`/upgrade`), scans the generated UPI QR code (or copies `UPI_ID`), and pays ₹499 using any UPI app (GPay, PhonePe, Paytm, BHIM).
+2. **User Submits UTR**: The user enters their 12-digit UPI Transaction Reference (UTR) on `/upgrade`. The server validates the 12-digit format, rejects duplicates, records the payment as `pending`, and sets the user's status to **Pending verification** (still subject to the daily free limit until approved).
+3. **Admin Verifies & Approves**: The admin opens `/admin/payments?token=<ADMIN_TOKEN>` (or passes `X-Admin-Token`), verifies the UTR in their UPI app / bank statement, and clicks **Approve** to activate the Pro subscription for 30 days (or **Reject** to decline it).
 
 ---
 
@@ -209,11 +175,10 @@ When deploying on [Render](https://dashboard.render.com):
    - `GOOGLE_API_KEY` = `your_gemini_api_key`
    - `SECRET_KEY` = `some_secure_random_hash`
    - `FREE_DAILY_CHAT_LIMIT` = `5`
-   - `STRIPE_SECRET_KEY` = `sk_live_...`
-   - `STRIPE_PUBLISHABLE_KEY` = `pk_live_...`
-   - `STRIPE_WEBHOOK_SECRET` = `whsec_...`
-   - `STRIPE_PRICE_ID` = `price_...`
-   - `APP_BASE_URL` = `https://arogya-ai-agent.onrender.com`
+   - `UPI_ID` = `yourname@upi`
+   - `PAYEE_NAME` = `Arogya AI`
+   - `ADMIN_TOKEN` = `some_strong_admin_token`
+   - `DEMO_MODE` = `0`
 
 ### Option 2: Deploying on Google Cloud Run (Containerized)
 1. Create a `Dockerfile` in the root folder:

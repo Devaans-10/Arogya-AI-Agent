@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4 animate-slide-up">
+    <div class="row justify-content-center">
+        <div class="col-lg-7">
+            <div class="card p-4 shadow-sm border-2 border-warning">
+                <div class="text-center mb-4">
+                    <span class="badge bg-warning text-dark px-3 py-2 rounded-pill fw-bold mb-2">
+                        <i class="fa-solid fa-crown me-1"></i> Arogya AI Pro
+                    </span>
+                    <h2 class="fw-bold mb-1">Upgrade via UPI</h2>
+                    <div class="display-6 fw-bold text-success my-2">
+                        ₹{{ price_inr }} <span class="fs-6 fw-normal text-muted">per month</span>
+                    </div>
+                    <p class="text-muted small mb-0">
+                        Pay ₹{{ price_inr }} using any UPI app by scanning the QR code, then enter your 12-digit transaction reference (UTR).
+                    </p>
+                </div>
+
+                {% if is_paid %}
+                <div class="alert alert-success text-center">
+                    <i class="fa-solid fa-circle-check me-1"></i>
+                    <strong>Pro Subscription Active!</strong> You already have unlimited AI Nutritionist chat.
+                    {% if subscription.current_period_end %}
+                    <div class="small mt-1">Valid until: {{ subscription.current_period_end }}</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+
+                {% if pending_message %}
+                <div class="alert alert-warning text-center fw-semibold" id="pendingVerificationBanner">
+                    <i class="fa-solid fa-clock me-1"></i>
+                    {{ pending_message }} — Your payment reference has been received and will unlock Pro access once verified.
+                </div>
+                {% endif %}
+
+                {% if error_message %}
+                <div class="alert alert-danger" id="utrErrorAlert">
+                    <i class="fa-solid fa-triangle-exclamation me-1"></i>
+                    {{ error_message }}
+                </div>
+                {% endif %}
+
+                <!-- QR Code & UPI ID Box -->
+                <div class="text-center p-4 bg-light rounded border mb-4">
+                    <img src="data:image/png;base64,{{ qr_code_b64 }}"
+                         alt="UPI Payment QR Code"
+                         class="img-fluid rounded border bg-white p-2 mb-3"
+                         style="max-width: 230px;">
+
+                    <div class="mb-2 small text-muted">Payee: <strong>{{ payee_name }}</strong></div>
+
+                    <div class="d-flex justify-content-center align-items-center gap-2 flex-wrap">
+                        <span class="badge bg-white text-dark border px-3 py-2 fs-6 font-monospace" id="upiIdText">
+                            {{ upi_id if upi_id else 'UPI_ID not configured' }}
+                        </span>
+                        <button type="button"
+                                class="btn btn-outline-success btn-sm"
+                                id="copyUpiBtn"
+                                onclick="copyUpiId()">
+                            <i class="fa-regular fa-copy me-1"></i> Copy UPI ID
+                        </button>
+                    </div>
+                    <div class="small text-success mt-2 d-none" id="copyUpiFeedback">
+                        <i class="fa-solid fa-check me-1"></i> UPI ID copied!
+                    </div>
+                </div>
+
+                <!-- UTR Submission Form -->
+                <form action="{{ url_for('main.upgrade_submit') }}" method="POST" id="utrSubmitForm">
+                    <div class="mb-3">
+                        <label for="upi_txn_ref" class="form-label fw-semibold">
+                            12-Digit UPI Transaction Reference (UTR)
+                        </label>
+                        <input type="text"
+                               class="form-control form-control-lg font-monospace"
+                               id="upi_txn_ref"
+                               name="upi_txn_ref"
+                               value="{{ submitted_utr }}"
+                               placeholder="e.g. 412345678901"
+                               pattern="\d{12}"
+                               minlength="12"
+                               maxlength="12"
+                               inputmode="numeric"
+                               required>
+                        <div class="form-text">
+                            Find the 12-digit UTR / UPI Ref No. in your GPay, PhonePe, Paytm, or BHIM payment receipt.
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-warning w-100 py-2 fw-bold text-dark shadow-sm">
+                        <i class="fa-solid fa-paper-plane me-1"></i> Submit Transaction Reference
+                    </button>
+                </form>
+
+                <div class="text-center mt-3">
+                    <a href="{{ url_for('main.pricing_page') }}" class="text-muted small text-decoration-none">
+                        <i class="fa-solid fa-arrow-left me-1"></i> Back to Pricing
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function copyUpiId() {
+    const upiText = document.getElementById('upiIdText').innerText.trim();
+    const feedback = document.getElementById('copyUpiFeedback');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(upiText).then(() => {
+            feedback.classList.remove('d-none');
+            setTimeout(() => feedback.classList.add('d-none'), 2500);
+        });
+    } else {
+        const temp = document.createElement('input');
+        temp.value = upiText;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+        feedback.classList.remove('d-none');
+        setTimeout(() => feedback.classList.add('d-none'), 2500);
+    }
+}
+</script>
+{% endblock %}
